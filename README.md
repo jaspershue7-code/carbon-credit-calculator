@@ -8,7 +8,7 @@ There is no sign-in. Six tabs, with Outreach as the home page.
 
 | Tab | What you can do |
 |---|---|
-| **Outreach** | A ranked list of who to contact: **Lapsed clients** (bought Tradewater credits before, none in the last 6, 12, 18 or 24 months), **New customers** (first Tradewater retirement in the last 3 months) and **Active clients**. Each row has a status (Not contacted, Contacted, In conversation, Won, Not interested) and a note, saved in your browser. Filter by name or status. A short market news box sits underneath. |
+| **Outreach** | A ranked list of who to contact: **Lapsed clients** (bought Tradewater credits before, none in the last 6, 12, 18 or 24 months), **New customers** (first Tradewater retirement in the last 3 months) **Active clients**, and **Intermediaries** (marketplaces and traders that resell or retire Tradewater credits for their own customers, with the end buyers the registry names). Each row has a status (Not contacted, Contacted, In conversation, Won, Not interested) and a note, saved in your browser. Filter by name or status. A short market news box sits underneath. |
 | **Companies** | Look up any company or competing developer, or list every Tradewater customer for this month, quarter, year or all time, with the intermediaries involved. A company page shows every retirement and the shared outreach status and note. |
 | **Watchlist** | Saved in your browser. Add companies with the ☆ next to any name or by pasting a list. See all their retirements and a "new" flag for retirements that were not there at your last visit. |
 | **Market** | Carbon credit market headlines, filtered by topic, by the last 7 or 30 days, or by headlines that name a company on the watchlist. |

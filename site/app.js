@@ -600,35 +600,55 @@
   const statusSelect = (c, onchange) => window.TWKit.select(STATUSES, outreachOf(c.key).status, v => { setOutreach(c, { status: v }); if (onchange) onchange(v); }, { 'aria-label': 'Outreach status for ' + c.name, class: 'status' });
   const noteInput = c => window.TWKit.input(outreachOf(c.key).note, v => setOutreach(c, { note: v.trim() }), { placeholder: 'Add a note', 'aria-label': 'Note on ' + c.name, class: 'noteinput', maxlength: 1000 });
 
-  const SEGMENTS = [['lapsed', 'Lapsed clients'], ['new', 'New customers'], ['active', 'Active clients']];
+  const SEGMENTS = [['lapsed', 'Lapsed clients'], ['new', 'New customers'], ['active', 'Active clients'], ['intermediaries', 'Intermediaries']];
+  let interData = null;
+  const interRows = () => interData || (interData = window.TWOutreach.intermediaries(D.companies, isTw, nameKey, outreachBase().asOf));
   function outreachView() {
     document.title = 'Outreach | Tradewater Credit Tracker';
     const O = window.TWOutreach, { asOf, rows } = outreachBase();
     const root = el('div');
     if (!rows.length) return el('div', {}, el('h1', {}, 'Outreach'), el('p', { class: 'empty' }, 'No dated Tradewater retirements in the data.'));
     const seg0 = SEGMENTS.some(s => s[0] === ui.seg) ? ui.seg : 'lapsed';
-    const counts = Object.fromEntries(SEGMENTS.map(([id]) => [id, O.pick(rows, asOf, id, ui.months).length]));
+    const counts = Object.fromEntries(SEGMENTS.map(([id]) => [id, id === 'intermediaries' ? interRows().length : O.pick(rows, asOf, id, ui.months).length]));
     const blurb = {
       lapsed: `Bought Tradewater credits before, but nothing in the last ${ui.months} months of the data. Biggest buyers first.`,
       new: 'First Tradewater retirement in the last 3 months of the data. Good for a thank-you and a repeat order.',
       active: `Retired Tradewater credits in the last ${ui.months} months of the data. Biggest buyers first.`,
+      intermediaries: 'Marketplaces and traders that buy Tradewater credits and resell them or retire them for their own customers. Most of the recent volume goes through them. Biggest first.',
     }[seg0];
     root.append(el('h1', {}, 'Who to contact'),
       el('p', { class: 'sub' }, blurb),
       daysOld(snapshotDate) > 30 ? el('p', { class: 'flash' }, `The registry data is ${daysOld(snapshotDate)} days old. The lists below are measured to ${asOf}, the newest Tradewater retirement it contains. Anything since then is not visible here.`) : null,
-      hint('How these lists work', `Lapsed and active are counted back from ${asOf}, not from today, because nobody can see what happened after the data ends. Only companies with a name on a Tradewater retirement appear: ${fmt(D.coverage.unnamed)} Tradewater credits have no company named, so those buyers cannot be listed. Marketplaces and traders (intermediaries) are left out because they are not the end customer. Status and notes are saved in this browser.`),
+      hint('How these lists work', `Lapsed and active are counted back from ${asOf}, not from today, because nobody can see what happened after the data ends. Only companies with a name on a Tradewater retirement appear: ${fmt(D.coverage.unnamed)} Tradewater credits have no company named, so those buyers cannot be listed. Marketplaces and traders (intermediaries) are left out of the first three lists because they are not the end customer, and have their own list. Status and notes are saved in this browser.`),
       el('div', { class: 'toolbar' }, seg(SEGMENTS.map(([id, label]) => [id, `${label} (${counts[id]})`]), seg0, v => { ui.seg = v; refresh(); })));
 
     const host = el('div');
     const controls = el('div', { class: 'toolbar' },
       search(ui.oq, 'Filter by company name', v => { ui.oq = v; draw(); }),
-      seg0 === 'new' ? null : el('label', { class: 'inlinelabel' }, seg0 === 'lapsed' ? 'Lapsed after' : 'Active within',
+      seg0 === 'new' || seg0 === 'intermediaries' ? null : el('label', { class: 'inlinelabel' }, seg0 === 'lapsed' ? 'Lapsed after' : 'Active within',
         window.TWKit.select([[6, '6 months'], [12, '12 months'], [18, '18 months'], [24, '24 months']].map(([v, l]) => [String(v), l]), String(ui.months), v => { ui.months = +v; refresh(); }, { 'aria-label': 'Months without a retirement' })),
       el('label', { class: 'inlinelabel' }, 'Status',
         window.TWKit.select([['all', 'All'], ...STATUSES], ui.status, v => { ui.status = v; draw(); }, { 'aria-label': 'Filter by status' })));
     root.append(controls, host);
 
+    function drawIntermediaries() {
+      const q = ui.oq.trim().toLowerCase();
+      const list = interRows().filter(r => (!q || r.name.toLowerCase().includes(q)) && (ui.status === 'all' || outreachOf(r.key).status === ui.status));
+      host.replaceChildren();
+      if (!list.length) { host.append(el('p', { class: 'empty' }, q || ui.status !== 'all' ? 'Nothing matches those filters.' : 'No intermediaries in the data.')); return; }
+      host.append(table([['', 'starcell'], ['Intermediary'], ['Why', 'hide-sm'], ['Last retired', 'hide-sm'], ['Credits', 'num hide-sm'], ['Status'], ['Note', 'hide-sm']],
+        list.map(r => { const cc = r.c || { key: r.key, name: r.name, id: null }; return el('tr', {},
+          el('td', { class: 'starcell' }, star(cc.name, cc.key)),
+          el('td', { class: 'name' }, cc.id ? companyLink(cc) : cc.name),
+          el('td', { class: 'hide-sm why' }, O.whyIntermediary(r)),
+          el('td', { class: 'date hide-sm' }, r.last),
+          el('td', { class: 'num hide-sm' }, fmt(r.credits)),
+          el('td', { 'data-csv': outreachOf(cc.key).status }, statusSelect(cc)),
+          el('td', { class: 'hide-sm', 'data-csv': outreachOf(cc.key).note }, noteInput(cc))); }), 'outreach-intermediaries'));
+    }
+
     function draw() {
+      if (seg0 === 'intermediaries') { drawIntermediaries(); return; }
       const q = ui.oq.trim().toLowerCase();
       const list = O.pick(rows, asOf, seg0, ui.months).filter(r => (!q || r.c.name.toLowerCase().includes(q)) && (ui.status === 'all' || outreachOf(r.c.key).status === ui.status));
       host.replaceChildren();

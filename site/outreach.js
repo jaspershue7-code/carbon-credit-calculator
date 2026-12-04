@@ -58,7 +58,29 @@
       (r.quiet === 0 ? 'Retired in the final month of the data.' : `Quiet for ${plural(r.quiet, 'month')}.`);
   }
 
-  const api = { STATUSES, addMonths, monthsBetween, build, pick, why };
+  // Resellers and traders: those that retired Tradewater credits themselves, plus those named as the intermediary on a
+  // customer's retirement. nameKey is the page's name cleaner, so "Patch Technologies, Inc." and "Patch Technologies" match.
+  function intermediaries(companies, isTw, nameKey, asOf) {
+    const byKey = new Map(companies.map(c => [c.key, c])), found = new Map();
+    const get = (key, name) => { let r = found.get(key); if (!r) { r = { key, name, c: byKey.get(key) || null, credits: 0, count: 0, last: '', customers: new Map() }; found.set(key, r); } return r; };
+    const add = (r, t) => { r.credits += t[1]; r.count++; if (t[0] > r.last) r.last = t[0]; };
+    companies.forEach(c => c.tx.forEach(t => {
+      if (!isTw(t) || !DATE.test(t[0] || '')) return;
+      if (c.kind === 'intermediary') add(get(c.key, c.name), t);
+      const k = t[5] ? nameKey(t[5]) : '';
+      if (k && !(c.kind === 'intermediary' && k === c.key)) { const r = get(k, t[5]); add(r, t); if (c.kind !== 'intermediary') r.customers.set(c.id, c.name); }
+    }));
+    const rows = [...found.values()];
+    rows.forEach(r => { r.quiet = monthsBetween(r.last, asOf); });
+    return rows.sort((a, z) => z.credits - a.credits || (a.name < z.name ? -1 : 1));
+  }
+  function whyIntermediary(r) {
+    const names = [...r.customers.values()], shown = names.slice(0, 3).join(', ');
+    return (names.length ? `Named buyers: ${shown}${names.length > 3 ? ` and ${names.length - 3} more` : ''}.` : 'No end customers named.') +
+      ` ${plural(r.count, 'retirement')}. ` + (r.quiet === 0 ? 'Retired in the final month of the data.' : `Quiet for ${plural(r.quiet, 'month')}.`);
+  }
+
+  const api = { STATUSES, addMonths, monthsBetween, build, pick, why, intermediaries, whyIntermediary };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TWOutreach = api;
 })(typeof window !== 'undefined' ? window : globalThis);

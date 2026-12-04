@@ -26,3 +26,22 @@ test('lapsed, active and new are measured from the data end date', () => {
   assert.equal(O.why(rows.find(r => r.c.name === 'Old')), '2 retirements in 2 years. Quiet for 27 months.');
   assert.equal(O.why(rows.find(r => r.c.name === 'Fresh')), '1 retirement in 1 year. Retired in the final month of the data.');
 });
+
+test('intermediaries: own retirements plus those named on a customer, no double counting', () => {
+  const isTw = x => x[2] === 'TW1', nk = n => n.toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\binc\b/g, '').trim();
+  const broker = { id: 'patch', key: 'patch', name: 'Patch', kind: 'intermediary', tx: [['2025-01-10', 500, 'TW1', '', 'Tradewater', 'Patch', ''], ['2026-05-01', 100, 'TW1', '', 'Tradewater', '', '']] };
+  const cust = { id: 'duke', key: 'duke', name: 'Duke', kind: '', tx: [['2026-01-05', 50, 'TW1', '', 'Tradewater', 'Patch, Inc', ''], ['2026-01-06', 70, 'TW1', '', 'Tradewater', 'Solo Broker', '']] };
+  const other = { id: 'x', key: 'x', name: 'X', kind: '', tx: [['2020-01-01', 999, 'OTHER', '', 'Other', 'Patch', '']] };
+  const rows = O.intermediaries([broker, cust, other], isTw, nk, '2026-05-27');
+  const patch = rows.find(r => r.key === 'patch'), solo = rows.find(r => r.key === 'solo broker');
+  assert.equal(patch.credits, 500 + 100 + 50, 'own retirement counted once, plus the one named on Duke');
+  assert.equal(patch.count, 3);
+  assert.deepEqual([...patch.customers.values()], ['Duke']);
+  assert.equal(patch.last, '2026-05-01');
+  assert.equal(solo.credits, 70); assert.equal(solo.c, null);
+  assert.equal(rows[0].key, 'patch', 'biggest first');
+  assert.equal(O.whyIntermediary(patch), 'Named buyers: Duke. 3 retirements. Retired in the final month of the data.');
+  assert.match(O.whyIntermediary(solo), /^Named buyers: Duke\. 1 retirement\./);
+  const lone = O.intermediaries([{ id: 'l', key: 'l', name: 'Lone', kind: 'intermediary', tx: [['2025-01-01', 5, 'TW1', '', 'T', '', '']] }], isTw, nk, '2026-05-27')[0];
+  assert.match(O.whyIntermediary(lone), /^No end customers named\. 1 retirement\. Quiet for 16 months\./);
+});
