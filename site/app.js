@@ -246,7 +246,7 @@
 
   // Companies has two views: look someone up, or list every Tradewater customer
   const companiesNav = current => el('div', { class: 'toolbar' }, el('div', { class: 'seg', role: 'group' },
-    [['#/companies', 'Look up a company or developer', 'search'], ['#/customers', 'Tradewater customers', 'customers']]
+    [['#/companies', 'Look up a company or developer', 'search'], ['#/customers', 'Customers by period', 'customers']]
       .map(([href, label, id]) => el('button', { type: 'button', 'aria-pressed': String(id === current), onclick: () => { location.hash = href; } }, label))));
 
   function searchView() {
