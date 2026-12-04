@@ -4,15 +4,15 @@ A static website that shows who retires carbon credits, built from public regist
 
 ## What it does
 
-Employees sign in with their first name and one shared team access code. Then there are six tabs. Outreach is the home page.
+There is no sign-in. Six tabs, with Outreach as the home page.
 
 | Tab | What you can do |
 |---|---|
-| **Outreach** | A ranked list of who to contact: **Lapsed clients** (bought Tradewater credits before, none in the last 6, 12, 18 or 24 months), **New customers** (first Tradewater retirement in the last 3 months) and **Active clients**. Each row has a status (Not contacted, Contacted, In conversation, Won, Not interested) and a note, shared with the team. Filter by name or status. A short market news box sits underneath. |
+| **Outreach** | A ranked list of who to contact: **Lapsed clients** (bought Tradewater credits before, none in the last 6, 12, 18 or 24 months), **New customers** (first Tradewater retirement in the last 3 months) and **Active clients**. Each row has a status (Not contacted, Contacted, In conversation, Won, Not interested) and a note, saved in your browser. Filter by name or status. A short market news box sits underneath. |
 | **Companies** | Look up any company or competing developer, or list every Tradewater customer for this month, quarter, year or all time, with the intermediaries involved. A company page shows every retirement and the shared outreach status and note. |
-| **Watchlist** | Shared by the whole team. Add companies with the ☆ next to any name or by pasting a list. See all their retirements, who added each, and a "new" flag for retirements that were not there at your last visit. |
+| **Watchlist** | Saved in your browser. Add companies with the ☆ next to any name or by pasting a list. See all their retirements and a "new" flag for retirements that were not there at your last visit. |
 | **Market** | Carbon credit market headlines, filtered by topic, by the last 7 or 30 days, or by headlines that name a company on the watchlist. |
-| **AI** | Ask a question in plain words. The page picks the matching data (customers, lapsed clients, the outreach the team has logged, any company or developer you name, headlines for market questions), sends it to Claude through a server function, and shows the answer with what it was based on. |
+| **AI** | Ask a question in plain words. The page picks the matching data (customers, lapsed clients, the outreach you have logged, any company or developer you name, headlines for market questions), sends it to Claude through a server function, and shows the answer with what it was based on. |
 | **Data** | The source and its link, each registry and its link, and how old each is. |
 
 Every table has a **Download CSV** button (the outreach list includes status and notes).
@@ -21,15 +21,14 @@ Every table has a **Download CSV** button (the outreach list includes status and
 
 `scripts/refresh-news.mjs` runs in the daily GitHub job and writes `site/news.js` from Google News RSS searches (topics and search terms are at the top of the script). It keeps only the headline, publisher, date and link. Google states its RSS feeds are for personal, non-commercial feed-reader use, so check that this fits how Tradewater will use the tool before sharing it widely. Watchlist matching is a whole-word name match, so a short or common name can match the wrong company. If the news step fails, the job still finishes and the old headlines stay.
 
-## Sign-in, shared notes and AI setup (Netlify)
+## AI setup (Netlify)
 
-Two functions need Netlify. `netlify/functions/team.mjs` handles sign-in and saves the shared watchlist and outreach notes. `netlify/functions/ask.mjs` is the AI, and keeps the Anthropic API key off the web page. In Netlify, open Site configuration > Environment variables and add:
+The AI tab calls `netlify/functions/ask.mjs`, which keeps the Anthropic API key off the web page. In Netlify, open Site configuration > Environment variables and add:
 
 - `ANTHROPIC_API_KEY`: a key from console.anthropic.com. You create it and paste it in Netlify yourself. Never put it in the repo.
-- `AI_ACCESS_CODE`: the team access code, chosen by you. It is the sign-in code for the whole site and the AI. Without it both functions refuse every request. To lock someone out, change the code and tell everyone else.
 - `AI_DAILY_LIMIT` (optional): questions allowed per day across everyone, default 100. The function stops at the limit and fails closed if it cannot count.
 
-Then redeploy. The model is Claude Sonnet 5.5 (`MODEL` in the function). Every question costs API money, so keep the code private and the limit low. Netlify may cut off a function that runs longer than about 10 seconds on some plans, and the page says so if an answer fails that way. The site cannot sign in when opened as a file on your computer, because the functions only exist on Netlify.
+There is no sign-in, so anyone with the link can ask questions and spend your API money up to the daily limit. Keep the limit low and the link private. Then redeploy. The model is Claude Sonnet 5.5 (`MODEL` in the function). Every question costs API money, so keep the code private and the limit low. Netlify may cut off a function that runs longer than about 10 seconds on some plans, and the page says so if an answer fails that way. The site cannot sign in when opened as a file on your computer, because the functions only exist on Netlify.
 
 ## Limits to know
 
@@ -44,7 +43,7 @@ Then redeploy. The model is Claude Sonnet 5.5 (`MODEL` in the function). Every q
 
 ## Where your entries are stored
 
-The watchlist and each company's outreach status and note are saved on the server (Netlify Blobs, one entry named `team`) and shared with everyone who has the access code. Each change is labeled with the name the person typed at sign-in. Two people saving in the same instant can overwrite each other, which is rare for a small team; the page reloads the list if a save fails. Which retirements count as "new" on the watchlist is tracked per browser. Sign-in is one shared code, not individual accounts, so anyone with the code can see and change everything and names are not verified. The registry data itself is public records and is served as plain files, so the code protects the notes and the AI, not the data.
+The watchlist and each company's outreach status and note are saved in this browser only (localStorage). They are not sent anywhere and not in this repository. A different browser or computer starts empty, and clearing browser data erases them. Sharing them across a team would need a server and sign-in, which an earlier version had (see the git history, commit "Turn the site into an outreach tool").
 
 ## Data
 
@@ -67,7 +66,7 @@ Run it yourself with `node scripts/refresh-data.mjs` (add `--dry-run` to only lo
 
 ## Tests
 
-`node --test tests/team.test.mjs` checks the server function (sign-in, saving, limits) and the lapsed, active and new logic.
+`node --test tests/outreach.test.mjs` checks the lapsed, active and new logic.
 
 ## Share it as a link
 

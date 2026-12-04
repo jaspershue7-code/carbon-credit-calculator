@@ -1,11 +1,10 @@
 // Netlify Function behind the AI tab: POST /api/ask
-// Keeps the Anthropic API key on the server, checks a shared access code, and stops at a daily question limit.
+// Keeps the Anthropic API key on the server and stops at a daily question limit. There is no sign-in, so the daily limit is
+// the only thing standing between the public link and your API bill: keep AI_DAILY_LIMIT low.
 //
 // Settings (Netlify: Site configuration > Environment variables):
 //   ANTHROPIC_API_KEY  required. Your Anthropic API key.
-//   AI_ACCESS_CODE     required. The code users type once per browser. Without it the AI stays off.
 //   AI_DAILY_LIMIT     optional. Questions allowed per day across everyone (UTC day). Default 100.
-import { createHash, timingSafeEqual } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { getStore } from '@netlify/blobs';
 
@@ -26,8 +25,6 @@ const SYSTEM = [
 ].join('\n');
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-const digest = s => createHash('sha256').update(String(s)).digest();
-const sameCode = (a, b) => timingSafeEqual(digest(a), digest(b));
 const today = () => new Date().toISOString().slice(0, 10);
 
 // Real usage counter: one Netlify Blobs entry per UTC day.
@@ -42,12 +39,11 @@ function blobCounter() {
 export function makeHandler({ env = process.env, makeClient = () => new Anthropic(), counter = blobCounter } = {}) {
   return async function handler(req) {
     if (req.method !== 'POST') return json(405, { error: 'Use POST.' });
-    if (!env.ANTHROPIC_API_KEY || !env.AI_ACCESS_CODE) return json(503, { error: 'The AI is not set up yet. Ask whoever runs the site to add ANTHROPIC_API_KEY and AI_ACCESS_CODE in Netlify.' });
+    if (!env.ANTHROPIC_API_KEY) return json(503, { error: 'The AI is not set up yet. Ask whoever runs the site to add ANTHROPIC_API_KEY in Netlify.' });
 
     let body;
     try { body = await req.json(); } catch (e) { return json(400, { error: 'Bad request.' }); }
-    const { code, question, context, history } = body || {};
-    if (typeof code !== 'string' || !sameCode(code, env.AI_ACCESS_CODE)) return json(401, { error: 'Wrong or missing access code.' });
+    const { question, context, history } = body || {};
     if (typeof question !== 'string' || !question.trim()) return json(400, { error: 'Type a question first.' });
     if (question.length > MAX_QUESTION) return json(400, { error: `Keep the question under ${MAX_QUESTION} characters.` });
     if (typeof context !== 'string' || context.length > MAX_CONTEXT) return json(400, { error: 'The data sent with the question is missing or too large.' });
