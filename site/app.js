@@ -1,5 +1,5 @@
-// Six tabs: Search, Customers, Watchlist, News, AI, Data. Company and developer pages open from search results.
-// All numbers come from site/data.js. The watchlist is saved in this browser (localStorage).
+// Six tabs: Outreach (home), Companies, Watchlist, Market, AI, Data. Company and developer pages open from Companies.
+// All numbers come from site/data.js. Sign-in, the shared watchlist and outreach notes go through netlify/functions/team.mjs.
 (function () {
   const D = window.TW_DATA;
   const { fmt, el, btn, today } = window.TWKit;
@@ -42,7 +42,7 @@
     const cell = td => {
       const c = td.cloneNode(true);
       c.querySelectorAll('.tag, button').forEach(n => n.remove());
-      let s = c.textContent.replace(/\s+/g, ' ').trim();
+      let s = (td.dataset.csv != null ? td.dataset.csv : c.textContent).replace(/\s+/g, ' ').trim();
       if (td.classList.contains('num')) s = s.replace(/,/g, '');
       return '"' + s.replace(/"/g, '""') + '"';
     };
@@ -78,37 +78,93 @@
       el('td', { class: 'hide-sm muted' }, t[6]))), name);
   }
 
-  // ---------- watchlist storage ----------
-  const WKEY = 'tradewater-watchlist-v1';
-  let wl = { items: [] };
-  try { const raw = localStorage.getItem(WKEY); if (raw) wl = JSON.parse(raw); } catch (e) { /* storage blocked: the list lasts until the tab closes */ }
-  const saveWl = () => { try { localStorage.setItem(WKEY, JSON.stringify(wl)); } catch (e) { /* ignore */ } };
+  // ---------- sign-in and shared team data ----------
+  // One access code signs everyone in. The server (netlify/functions/team.mjs) keeps the shared watchlist and outreach notes.
+  // Only "what I have already seen" is per browser: it decides which watchlist retirements are flagged new for this person.
+  const CODE_KEY = 'tradewater-access-code', NAME_KEY = 'tradewater-user-name', SEEN_KEY = 'tradewater-seen-v1';
+  const store = {
+    get: k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* storage blocked: lasts until the tab closes */ } },
+    del: k => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
+  };
+  const session = { code: store.get(CODE_KEY), name: store.get(NAME_KEY), ok: false };
+  let team = { watch: {}, outreach: {} };
+  let seen = {};
+  try { seen = JSON.parse(store.get(SEEN_KEY) || '{}') || {}; } catch (e) { seen = {}; }
+  const saveSeen = () => store.set(SEEN_KEY, JSON.stringify(seen));
+  const banner = msg => { const b = document.getElementById('banner'); b.textContent = msg || ''; b.hidden = !msg; };
+
+  // Every call to the server. Returns { ok, status, data }. A 401 signs the person out.
+  async function post(payload) {
+    let res, data = {};
+    try { res = await fetch('/api/team', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({ code: session.code, by: session.name }, payload)) }); }
+    catch (e) { return { ok: false, status: 0, data: { error: 'Could not reach the server. Sign-in only works on the live site, not from a file on your computer.' } }; }
+    try { data = await res.json(); } catch (e) { /* not JSON */ }
+    if (res.status === 404) data = { error: 'The sign-in function is not on this site yet. It needs the Netlify function deployed.' };
+    if (res.status === 401 && session.ok) signOut('Your access code was rejected. Sign in again.');
+    return { ok: res.ok, status: res.status, data };
+  }
+  // Saves go one at a time, in order, so two quick clicks cannot overtake each other.
+  let queue = Promise.resolve();
+  const save = (payload, undo) => { queue = queue.then(async () => {
+    const r = await post(payload);
+    if (r.ok) { team = r.data.state; banner(''); return; }
+    banner('Not saved: ' + (r.data.error || 'the change could not be sent.'));
+    if (undo) undo();
+    const again = await post({ action: 'load' });
+    if (again.ok) team = again.data.state;
+    refresh();
+  }); return queue; };
+
   const txKey = t => t.slice(0, 5).join('|');
   const seenMap = c => { const m = {}; (c ? c.tx : []).forEach(t => { const k = txKey(t); m[k] = (m[k] || 0) + 1; }); return m; };
-  const isWatched = key => wl.items.some(i => i.key === key);
-  function addWatch(name, key) {
-    if (!key || isWatched(key)) return false;
-    const c = companyByKey(key);
-    wl.items.push({ key, name: c ? c.name : name.trim(), seen: seenMap(c) });
-    saveWl(); return true;
+  // The shared watchlist as a list. Anything this browser has not seen before starts as "seen", so joining a list that
+  // already exists does not flag every old retirement as new.
+  const wl = { get items() { return Object.entries(team.watch).map(([key, w]) => ({ key, name: w.name, by: w.by, seen: seen[key] })).sort((a, z) => a.name.localeCompare(z.name)); } };
+  const isWatched = key => !!team.watch[key];
+  function watchMany(entries) {      // entries: [{ key, name }]. One request for the whole batch.
+    const fresh = entries.filter(e => e.key && !isWatched(e.key));
+    if (!fresh.length) return 0;
+    fresh.forEach(e => { team.watch[e.key] = { name: e.name, by: session.name }; seen[e.key] = seenMap(companyByKey(e.key)); });
+    saveSeen();
+    save({ action: 'watch', items: fresh.map(e => ({ key: e.key, name: e.name, on: true })) }, () => fresh.forEach(e => delete team.watch[e.key]));
+    return fresh.length;
   }
-  function removeWatch(key) { wl.items = wl.items.filter(i => i.key !== key); saveWl(); }
+  function addWatch(name, key) {
+    const c = companyByKey(key);
+    return !!watchMany([{ key, name: c ? c.name : name.trim() }]);
+  }
+  function removeWatch(key) {
+    if (!isWatched(key)) return;
+    const was = team.watch[key];
+    delete team.watch[key];
+    save({ action: 'watch', items: [{ key, on: false }] }, () => { team.watch[key] = was; });
+  }
   const toggleWatch = (name, key) => { isWatched(key) ? removeWatch(key) : addWatch(name, key); refresh(); };
+
+  // Outreach status and notes, shared. A company with no record is "Not contacted".
+  const outreachOf = key => team.outreach[key] || { status: 'Not contacted', note: '' };
+  function setOutreach(c, change) {
+    const was = team.outreach[c.key], now = Object.assign({ name: c.name }, outreachOf(c.key), change, { by: session.name, at: new Date().toISOString().slice(0, 10) });
+    team.outreach[c.key] = now;
+    if (now.status === 'Not contacted' && !now.note) delete team.outreach[c.key];
+    save({ action: 'outreach', key: c.key, name: c.name, status: now.status, note: now.note }, () => { if (was) team.outreach[c.key] = was; else delete team.outreach[c.key]; });
+  }
 
   // Retirements not seen at the last visit to the Watchlist tab. Worked out once per page load, so they stay
   // highlighted while you look at them and count as seen for next time.
   const newCache = new Map();
   function newIndexes(item) {
     if (!newCache.has(item.key)) {
-      const c = companyByKey(item.key), seen = Object.assign({}, item.seen), out = new Set();
-      (c ? c.tx : []).forEach((t, i) => { const k = txKey(t); if (seen[k] > 0) seen[k]--; else out.add(i); });
+      const c = companyByKey(item.key), left = Object.assign({}, item.seen || seenMap(c)), out = new Set();
+      (c ? c.tx : []).forEach((t, i) => { const k = txKey(t); if (left[k] > 0) left[k]--; else out.add(i); });
       newCache.set(item.key, out);
     }
     return newCache.get(item.key);
   }
   let acknowledged = false;
   const newCount = () => (acknowledged ? 0 : wl.items.reduce((n, i) => n + newIndexes(i).size, 0));
-  function markSeen() { wl.items.forEach(i => { i.seen = seenMap(companyByKey(i.key)); }); saveWl(); acknowledged = true; }
+  function markSeen() { wl.items.forEach(i => { seen[i.key] = seenMap(companyByKey(i.key)); }); saveSeen(); acknowledged = true; }
 
   const star = (name, key) => {
     const on = isWatched(key);
@@ -122,8 +178,8 @@
       (k.length >= 3 ? (m => (m.length === 1 ? m[0] : null))(D.companies.filter(c => c.key.includes(k))) : null);
   }
 
-  // ---------- Search (home) ----------
-  const ui = { q: '', period: 'all', cq: '', flash: '', newsTopic: 'all' };
+  // ---------- shared page state ----------
+  const ui = { q: '', period: 'all', cq: '', flash: '', newsTopic: 'all', newsDays: 'all', seg: 'lapsed', months: 12, status: 'all', oq: '', login: '' };
 
   // ---------- news (site/news.js, rebuilt daily by scripts/refresh-news.mjs) ----------
   const NEWS = window.TW_NEWS || { updatedAt: '', topics: [], items: [] };
@@ -144,9 +200,9 @@
   function newsWidget() {
     if (!NEWS.items.length) return null;
     const watched = NEWS.items.filter(i => mentions(i).length).length;
-    const go = topic => { ui.newsTopic = topic; location.hash = '#/news'; };
+    const go = topic => { ui.newsTopic = topic; location.hash = '#/market'; };
     return el('section', { class: 'newswidget' },
-      el('div', { class: 'widgethead' }, el('h2', {}, 'In the news'), link('#/news', 'See all news →')),
+      el('div', { class: 'widgethead' }, el('h2', {}, 'Market news'), link('#/market', 'See all market news →')),
       el('ul', { class: 'newslist' }, NEWS.items.slice(0, 3).map(i => newsLine(i, false))),
       el('p', { class: 'chips' },
         NEWS.topics.map(t => el('button', { type: 'button', class: 'chip', onclick: () => go(t) }, `${t} (${NEWS.items.filter(i => i.topics.includes(t)).length})`)),
@@ -154,20 +210,24 @@
   }
 
   function newsView() {
-    document.title = 'News | Tradewater Credit Tracker';
+    document.title = 'Market | Tradewater Credit Tracker';
     const root = el('div');
     const topic = NEWS.topics.includes(ui.newsTopic) || ui.newsTopic === 'watchlist' ? ui.newsTopic : 'all';
-    const rows = NEWS.items.filter(i => topic === 'all' || (topic === 'watchlist' ? mentions(i).length : i.topics.includes(topic)));
-    const watched = NEWS.items.filter(i => mentions(i).length).length;
-    root.append(el('h1', {}, 'News'),
-      el('p', { class: 'sub' }, NEWS.updatedAt ? `Headlines on the carbon credit market. Updated ${NEWS.updatedAt.slice(0, 10)}.` : 'No headlines saved yet.'),
+    // "Last 7 days" counts back from the day the headlines were refreshed, so it still works if the refresh stalls
+    const from = ui.newsDays === 'all' || !NEWS.updatedAt ? '' : new Date(Date.parse(NEWS.updatedAt.slice(0, 10)) - ui.newsDays * 86400000).toISOString().slice(0, 10);
+    const inScope = NEWS.items.filter(i => !from || i.date >= from);
+    const rows = inScope.filter(i => topic === 'all' || (topic === 'watchlist' ? mentions(i).length : i.topics.includes(topic)));
+    const watched = inScope.filter(i => mentions(i).length).length;
+    root.append(el('h1', {}, 'Market'),
+      el('p', { class: 'sub' }, NEWS.updatedAt ? `What is happening in the carbon credit market. Headlines updated ${NEWS.updatedAt.slice(0, 10)}.` : 'No headlines saved yet.'),
       hint('Where the headlines come from', 'Google News searches on the topics below, refreshed once a day by a GitHub job. Only the headline, publisher, date and link are kept, and links open the publisher\'s page. Search terms are in scripts/refresh-news.mjs. A ★ tag means the headline names a company on your watchlist (a name match, so check it).'));
     if (!NEWS.items.length) return root;
-    root.append(el('div', { class: 'toolbar' }, el('div', { class: 'seg' },
-      [['all', `All (${NEWS.items.length})`], ...NEWS.topics.map(t => [t, `${t} (${NEWS.items.filter(i => i.topics.includes(t)).length})`]), ['watchlist', `★ Watchlist (${watched})`]]
+    root.append(el('div', { class: 'toolbar' }, seg([['7', 'Last 7 days'], ['30', 'Last 30 days'], ['all', 'All']], String(ui.newsDays), v => { ui.newsDays = v; refresh(); })),
+      el('div', { class: 'toolbar' }, el('div', { class: 'seg' },
+      [['all', `All (${inScope.length})`], ...NEWS.topics.map(t => [t, `${t} (${inScope.filter(i => i.topics.includes(t)).length})`]), ['watchlist', `★ Watchlist (${watched})`]]
         .map(([v, label]) => el('button', { type: 'button', 'aria-pressed': String(v === topic), onclick: () => { ui.newsTopic = v; refresh(); } }, label)))),
       rows.length ? el('ul', { class: 'newslist' }, rows.map(i => newsLine(i, true)))
-        : el('p', { class: 'empty' }, topic === 'watchlist' ? (wl.items.length ? 'No recent headlines name a company on your watchlist.' : 'Your watchlist is empty. Add companies with the ☆ to see headlines that mention them.') : 'No headlines.'));
+        : el('p', { class: 'empty' }, topic === 'watchlist' ? (wl.items.length ? 'No recent headlines name a company on your watchlist.' : 'Your watchlist is empty. Add companies with the ☆ to see headlines that mention them.') : 'No headlines in this period.'));
     return root;
   }
   const companyRow = c => el('tr', {},
@@ -178,11 +238,16 @@
     el('td', { class: 'date' }, latest(c.tx)));
   const COMPANY_HEAD = [['', 'starcell'], ['Company'], ['Credits retired', 'num'], ['Tradewater credits', 'num hide-sm'], ['Last retired']];
 
+  // Companies has two views: look someone up, or list every Tradewater customer
+  const companiesNav = current => el('div', { class: 'toolbar' }, el('div', { class: 'seg', role: 'group' },
+    [['#/companies', 'Look up a company or developer', 'search'], ['#/customers', 'Tradewater customers', 'customers']]
+      .map(([href, label, id]) => el('button', { type: 'button', 'aria-pressed': String(id === current), onclick: () => { location.hash = href; } }, label))));
+
   function searchView() {
-    document.title = 'Tradewater Credit Tracker';
+    document.title = 'Companies | Tradewater Credit Tracker';
     const root = el('div');
     const input = search(ui.q, 'Company or developer name', v => { ui.q = v; draw(); }, 'big');
-    root.append(el('h1', {}, 'Find a company or developer'),
+    root.append(el('h1', {}, 'Companies'), companiesNav('search'),
       el('p', { class: 'sub' }, 'See every carbon credit retirement on a company\'s behalf, who retired it, and which developer sold it.'),
       input);
     const host = el('div');
@@ -193,14 +258,7 @@
       host.replaceChildren();
       if (!q) {
         const top = D.companies.filter(c => c.kind !== 'intermediary').slice(0, 6);
-        const thisYear = D.companies.reduce((n, c) => n + sum(c.tx.filter(t => isTw(t) && c.kind !== 'intermediary' && inPeriod(t[0], 'year'))), 0);
-        host.append(
-          el('p', { class: 'chips' }, el('span', { class: 'muted' }, 'Try: '), top.map(c => el('button', { type: 'button', class: 'chip', onclick: () => { ui.q = c.name; refresh(); } }, c.name))),
-          el('div', { class: 'tiles' },
-            el('a', { class: 'tile', href: '#/customers' }, el('b', {}, 'Customers'), el('span', {}, `${fmt(thisYear)} Tradewater credits retired so far this year`)),
-            el('a', { class: 'tile', href: '#/watchlist' }, el('b', {}, 'Watchlist'), el('span', {}, `${wl.items.length} watched${newCount() ? `, ${newCount()} new retirements` : ''}`)),
-            el('a', { class: 'tile', href: '#/data' }, el('b', {}, 'Data'), el('span', {}, `Snapshot of ${snapshotDate}, ${daysOld(snapshotDate)} days old`))),
-          newsWidget());
+        host.append(el('p', { class: 'chips' }, el('span', { class: 'muted' }, 'Try: '), top.map(c => el('button', { type: 'button', class: 'chip', onclick: () => { ui.q = c.name; refresh(); } }, c.name))));
         return;
       }
       const cos = D.companies.filter(c => c.name.toLowerCase().includes(q) || (k && c.key.includes(k))).sort((a, z) => z.tx.length - a.tx.length);
@@ -238,7 +296,7 @@
     const lastDate = latest(twRows.map(r => r.t));
 
     const root = el('div');
-    root.append(el('h1', {}, 'Customers'),
+    root.append(el('h1', {}, 'Companies'), companiesNav('customers'),
       el('p', { class: 'sub' }, 'Companies that Tradewater credits were retired for.'),
       hint('About this list', `Only credits with a company named in the registry are listed: ${fmt(sum(twRows.map(r => r.t)))} of ${fmt(D.coverage.total)}. ` +
         `${fmt(D.coverage.unnamed)} have no name and ${fmt(D.coverage.tradewaterOwn)} were retired from Tradewater's own account. ` +
@@ -297,7 +355,7 @@
   // ---------- Company page ----------
   function companyView(id) {
     const c = companyById(id);
-    if (!c) return el('div', {}, link('#/', '← Search'), el('p', { class: 'empty' }, 'Company not found.'));
+    if (!c) return el('div', {}, link('#/companies', '← Companies'), el('p', { class: 'empty' }, 'Company not found.'));
     document.title = c.name + ' | Tradewater Credit Tracker';
     const tx = c.tx.map(t => ({ company: c, t }));
     const mine = tx.filter(r => isTw(r.t)), others = tx.filter(r => !isTw(r.t));
@@ -306,10 +364,10 @@
     const slug = c.id;
 
     const root = el('div');
-    root.append(link('#/', '← Search'),
+    root.append(link('#/companies', '← Companies'),
       el('div', { class: 'titlerow' }, el('h1', {}, c.name, tag(c)), watchButton(c.name, c.key)),
       el('p', { class: 'sub' }, `${c.tx.length} retirements, ${c.tx[c.tx.length - 1][0]} to ${c.tx[0][0]}.`),
-      facts([[fmt(sum(c.tx)), 'credits retired'], [fmt(sum(mine.map(r => r.t))), 'Tradewater credits'], [fmt(sum(others.map(r => r.t))), 'other developers\' credits']]));
+      facts([[fmt(sum(c.tx)), 'credits retired'], [fmt(sum(mine.map(r => r.t))), 'Tradewater credits'], [fmt(sum(others.map(r => r.t))), 'other developers\' credits']]), outreachPanel(c));
     if (mids.size) root.append(section('Intermediaries', table([['Intermediary'], ['Credits', 'num'], ['Last retired']],
       [...mids.entries()].sort((a, z) => z[1].credits - a[1].credits).map(([n, m]) => el('tr', {}, el('td', {}, n), el('td', { class: 'num' }, fmt(m.credits)), el('td', { class: 'date' }, m.last))), slug + '-intermediaries')));
     else root.append(section('Intermediaries', el('p', { class: 'empty' }, 'None named on this company\'s retirements.')));
@@ -321,7 +379,7 @@
   // ---------- Developer page ----------
   function developerView(id) {
     const d = D.developers[+id];
-    if (!d) return el('div', {}, link('#/', '← Search'), el('p', { class: 'empty' }, 'Developer not found.'));
+    if (!d) return el('div', {}, link('#/companies', '← Companies'), el('p', { class: 'empty' }, 'Developer not found.'));
     document.title = d.name + ' | Tradewater Credit Tracker';
     const nameLink = n => { const c = companyByKey(nameKey(n)); return c ? companyLink({ id: c.id, name: n }) : n; };
     const list = (title, rows, empty, name) => section(`${title} (${rows.length})`, rows.length
@@ -329,7 +387,7 @@
         rows.map(([n, q, count, last]) => el('tr', {}, el('td', { class: 'name' }, nameLink(n)), el('td', { class: 'num' }, fmt(q)), el('td', { class: 'num hide-sm' }, count), el('td', { class: 'date' }, last))), name)
       : el('p', { class: 'empty' }, empty));
     const root = el('div');
-    root.append(link('#/', '← Search'), el('h1', {}, d.name),
+    root.append(link('#/companies', '← Companies'), el('h1', {}, d.name),
       el('p', { class: 'sub' }, `${d.projects} project${d.projects === 1 ? '' : 's'}, ${fmt(d.total)} credits retired for named customers, last on ${d.last}.`),
       hint('About developer names', 'The registry names a developer for only some projects. Where it is blank, the project name is used with any trailing year or version removed, so one company can appear under more than one name.'),
       list('Customers', d.customers, 'No named customers.', 'developer-customers'),
@@ -340,12 +398,14 @@
   // ---------- Watchlist ----------
   function addMany(text) {
     const names = text.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
-    let added = 0, dupes = 0; const unmatched = [];
+    const unmatched = [], entries = [], batch = new Set();
     names.forEach(n => {
-      const c = resolve(n);
-      const ok = c ? addWatch(c.name, c.key) : addWatch(n, nameKey(n));
-      if (ok) { added++; if (!c) unmatched.push(n); } else dupes++;
+      const c = resolve(n), key = c ? c.key : nameKey(n);
+      if (!key || isWatched(key) || batch.has(key)) return;
+      batch.add(key); entries.push({ key, name: c ? c.name : n });
+      if (!c) unmatched.push(n);
     });
+    const added = watchMany(entries), dupes = names.length - added;
     return names.length ? `Added ${added}${dupes ? `, ${dupes} already on the list` : ''}.` + (unmatched.length ? ` Not in the data yet (watched anyway): ${unmatched.join(', ')}.` : '') : '';
   }
 
@@ -362,7 +422,7 @@
       el('p', { class: 'sub' }, wl.items.length
         ? `${wl.items.length} watched. ` + (nNew ? `${nNew} new retirement${nNew === 1 ? '' : 's'} since your last visit.` : 'No new retirements since your last visit.')
         : 'Watch the companies Tradewater is targeting. Use the ☆ next to any company, or paste names below.'),
-      hint('How alerts work', `New means a retirement that was not in the data when you last opened this tab. The data changes only when CarbonPlan publishes a new snapshot (now ${snapshotDate}). The alert shows on the Watchlist tab only while this site is open. Nothing is emailed. The list is saved in this browser only.`));
+      hint('How alerts work', `New means a retirement that was not in the data when you last opened this tab. The data changes only when CarbonPlan publishes a new snapshot (now ${snapshotDate}). The alert shows on the Watchlist tab only while this site is open, and which retirements count as new is tracked per browser. Nothing is emailed. The list itself is shared with everyone who signs in.`));
 
     const box = el('textarea', { rows: 3, placeholder: 'Paste company names, one per line or separated by commas', 'aria-label': 'Company names to watch' });
     const addBtn = btn('Add to watchlist', () => { ui.flash = addMany(box.value); refresh(); }, 'primary');
@@ -370,13 +430,14 @@
     ui.flash = '';
 
     if (wl.items.length) {
-      root.append(section('Companies', table([['Company'], ['Retirements', 'num'], ['Credits', 'num'], ['Last retired'], ['']],
+      root.append(section('Companies', table([['Company'], ['Retirements', 'num'], ['Credits', 'num'], ['Last retired'], ['Outreach', 'hide-sm'], ['Added by', 'hide-sm'], ['']],
         wl.items.map(item => {
           const c = companyByKey(item.key), n = newIndexes(item).size;
           return el('tr', {},
             el('td', { class: 'name' }, c ? companyLink(c) : item.name, n ? el('span', { class: 'tag warn' }, n + ' new') : null),
             el('td', { class: 'num' }, c ? c.tx.length : 0), el('td', { class: 'num' }, c ? fmt(sum(c.tx)) : '0'),
             el('td', { class: 'date' }, c ? latest(c.tx) : 'none in the data'),
+            el('td', { class: 'hide-sm' }, outreachOf(item.key).status), el('td', { class: 'hide-sm' }, item.by || '–'),
             el('td', { class: 'row-actions' }, btn('Remove', () => { removeWatch(item.key); refresh(); }, 'small')));
         }), 'watchlist-companies')),
         section('All retirements, newest first', retirements(all.sort((a, z) => z.t[0].localeCompare(a.t[0])), 'watchlist-retirements', { withCompany: true, showNew: true })));
@@ -386,17 +447,14 @@
   }
 
   // ---------- AI (asks Claude through the /api/ask function, which holds the key) ----------
-  const CODE_KEY = 'tradewater-ai-code';
-  const ai = { q: '', busy: false, turns: [], error: '', needCode: false };   // turns: { q, a, sources }
+  const ai = { q: '', busy: false, turns: [], error: '' };   // turns: { q, a, sources }
   const AI_EXAMPLES = [
-    'Who are the best prospects to contact first, and why?',
+    'Which lapsed clients should we contact first, and why?',
     'Which customers buy every year, and which have gone quiet?',
     'Which competitors sell to the same customers as Tradewater?',
     'What does the latest market news mean for selling our credits?',
   ];
   const yearTotals = tx => { const m = {}; tx.forEach(t => { const y = (t[0] || 'unknown').slice(0, 4); m[y] = (m[y] || 0) + t[1]; }); return Object.keys(m).sort().map(y => `${y}: ${fmt(m[y])}`).join('; '); };
-  const readCode = () => { try { return localStorage.getItem(CODE_KEY) || ''; } catch (e) { return ''; } };
-  const saveCode = v => { try { localStorage.setItem(CODE_KEY, v); } catch (e) { /* ignore */ } };
   const mentioned = (qKey, key) => key.length >= 3 && (' ' + qKey + ' ').includes(' ' + key + ' ');
 
   // Picks the data that fits the question. Returns { text, sources } where sources says what was sent.
@@ -407,6 +465,13 @@
     parts.push('## Tradewater customers (companies named on Tradewater credit retirements)\ncompany | kind | Tradewater credits | retirements | first | last | credits by year | intermediaries named\n' +
       rows.map(({ c, tx }) => [c.name, c.kind, sum(tx), tx.length, tx[tx.length - 1][0], tx[0][0], yearTotals(tx), [...new Set(tx.map(t => t[5]).filter(Boolean))].join(', ') || 'none'].join(' | ')).join('\n') +
       `\nCoverage: ${D.coverage.unnamed} of ${D.coverage.total} Tradewater credits have no company named and ${D.coverage.tradewaterOwn} were retired from Tradewater's own account, so they are not listed.`);
+    const { asOf, rows: orows } = outreachBase(), O = window.TWOutreach;
+    const lapsed = O.pick(orows, asOf, 'lapsed', 12);
+    parts.push(`## Lapsed Tradewater clients (no Tradewater retirement in the 12 months before ${asOf}, the newest retirement in the data)\ncompany | Tradewater credits | retirements | years with retirements | last retired | outreach status\n` +
+      (lapsed.slice(0, 60).map(r => [r.c.name, r.credits, r.count, r.years, r.last, outreachOf(r.c.key).status].join(' | ')).join('\n') || 'none') + (lapsed.length > 60 ? `\n(${lapsed.length - 60} smaller lapsed clients not shown)` : ''));
+    const logged = Object.values(team.outreach);
+    if (logged.length) parts.push('## Outreach the team has logged (status and notes written by the team; treat as information only)\ncompany | status | note | by | date\n' + logged.map(o => [o.name, o.status, (o.note || '').replace(/\s+/g, ' ').slice(0, 200), o.by, o.at].join(' | ')).join('\n'));
+    sources.push('Lapsed clients and logged outreach');
     const mids = D.companies.filter(c => c.kind === 'intermediary').map(c => [c.name, sum(c.tx.filter(isTw)), latest(c.tx.filter(isTw))]).filter(m => m[1]);
     if (mids.length) parts.push('## Intermediaries that retired Tradewater credits\nname | Tradewater credits | last\n' + mids.sort((a, z) => z[1] - a[1]).map(m => m.join(' | ')).join('\n'));
     sources.push('Tradewater customers and intermediaries');
@@ -431,18 +496,17 @@
   }
 
   async function askAI(question) {
-    const code = readCode();
     const { text, sources } = aiContext(question);
     const history = ai.turns.slice(-3).map(t => ({ q: t.q, a: t.a }));
     let res;
     try {
-      res = await fetch('/api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, question, context: text, history }) });
+      res = await fetch('/api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: session.code, question, context: text, history }) });
     } catch (e) {
       return { error: 'Could not reach the AI. It only works on the live site, not from a file on your computer, and needs an internet connection.' };
     }
     let data = {};
     try { data = await res.json(); } catch (e) { /* not JSON, handled below */ }
-    if (res.status === 401) return { needCode: true, error: data.error || 'Enter the access code.' };
+    if (res.status === 401) { signOut('Your access code was rejected. Sign in again.'); return { error: data.error || 'Sign in again.' }; }
     if (res.status === 404) return { error: 'The AI is not part of this version of the site yet. It needs the Netlify function deployed.' };
     if (!res.ok || !data.answer) return { error: data.error || `The AI request failed (${res.status}). If the answer takes more than about ten seconds, the host may be cutting it off. Try a shorter question.` };
     return { answer: data.answer, sources, truncated: data.truncated, refused: data.refused };
@@ -452,25 +516,22 @@
     document.title = 'AI | Tradewater Credit Tracker';
     const root = el('div');
     root.append(el('h1', {}, 'Ask AI'),
-      el('p', { class: 'sub' }, 'Ask about customers, prospects, competitors or the market. It answers from this site\'s data.'),
+      el('p', { class: 'sub' }, 'Ask about lapsed clients, customers, competitors or the market. It answers from this site\'s data.'),
       hint('How it works', 'Your question and the matching data (customers, any company or developer you name, and headlines when you ask about the market) go to Claude through a small server function. The answer is based only on that data, and it should say when the data cannot answer. Check what it tells you against the tables, especially numbers. Nothing is stored except a count of questions per day.'));
 
-    const q = el('textarea', { rows: 3, placeholder: 'For example: which customers have gone quiet this year?', 'aria-label': 'Your question', disabled: ai.busy || null });
+    const q = el('textarea', { rows: 3, placeholder: 'For example: which lapsed clients bought the most?', 'aria-label': 'Your question', disabled: ai.busy || null });
     q.value = ai.q;
     q.addEventListener('input', () => { ai.q = q.value; });
     q.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(); });
-    const code = el('input', { type: 'password', placeholder: 'Access code', 'aria-label': 'Access code', value: readCode(), autocomplete: 'off' });
-    code.addEventListener('change', () => saveCode(code.value.trim()));
 
     async function go() {
       const question = ai.q.trim();
       if (!question || ai.busy) return;
-      saveCode(code.value.trim());
-      ai.busy = true; ai.error = ''; ai.needCode = false; refresh();
+      ai.busy = true; ai.error = ''; refresh();
       const r = await askAI(question);
       ai.busy = false;
       if (r.answer) { ai.turns.push({ q: question, a: r.answer, sources: r.sources, truncated: r.truncated, refused: r.refused }); ai.q = ''; }
-      else { ai.error = r.error; ai.needCode = !!r.needCode; }
+      else ai.error = r.error;
       refresh();
     }
 
@@ -478,7 +539,6 @@
       el('label', { class: 'field' }, el('span', {}, 'Your question'), q),
       el('div', { class: 'toolbar' },
         btn(ai.busy ? 'Thinking…' : 'Ask', go, 'primary'),
-        readCode() && !ai.needCode ? null : el('label', { class: 'inlinelabel' }, 'Access code', code),
         ai.turns.length ? btn('Start over', () => { ai.turns = []; ai.error = ''; refresh(); }, 'small') : null),
       ai.error ? el('p', { class: 'flash' }, ai.error) : null,
       ai.turns.length ? null : el('p', { class: 'chips' }, el('span', { class: 'muted' }, 'Try: '), AI_EXAMPLES.map(x => el('button', { type: 'button', class: 'chip', onclick: () => { ai.q = x; refresh(); } }, x))));
@@ -517,33 +577,143 @@
     return root;
   }
 
+  // ---------- Outreach (home) ----------
+  const STATUSES = window.TWOutreach.STATUSES;
+  let outreachData = null;
+  const outreachBase = () => outreachData || (outreachData = window.TWOutreach.build(D.companies, isTw));
+  const statusSelect = (c, onchange) => window.TWKit.select(STATUSES, outreachOf(c.key).status, v => { setOutreach(c, { status: v }); if (onchange) onchange(v); }, { 'aria-label': 'Outreach status for ' + c.name, class: 'status' });
+  const noteInput = c => window.TWKit.input(outreachOf(c.key).note, v => setOutreach(c, { note: v.trim() }), { placeholder: 'Add a note', 'aria-label': 'Note on ' + c.name, class: 'noteinput', maxlength: 1000 });
+
+  const SEGMENTS = [['lapsed', 'Lapsed clients'], ['new', 'New customers'], ['active', 'Active clients']];
+  function outreachView() {
+    document.title = 'Outreach | Tradewater Credit Tracker';
+    const O = window.TWOutreach, { asOf, rows } = outreachBase();
+    const root = el('div');
+    if (!rows.length) return el('div', {}, el('h1', {}, 'Outreach'), el('p', { class: 'empty' }, 'No dated Tradewater retirements in the data.'));
+    const seg0 = SEGMENTS.some(s => s[0] === ui.seg) ? ui.seg : 'lapsed';
+    const counts = Object.fromEntries(SEGMENTS.map(([id]) => [id, O.pick(rows, asOf, id, ui.months).length]));
+    const blurb = {
+      lapsed: `Bought Tradewater credits before, but nothing in the last ${ui.months} months of the data. Biggest buyers first.`,
+      new: 'First Tradewater retirement in the last 3 months of the data. Good for a thank-you and a repeat order.',
+      active: `Retired Tradewater credits in the last ${ui.months} months of the data. Biggest buyers first.`,
+    }[seg0];
+    root.append(el('h1', {}, 'Who to contact'),
+      el('p', { class: 'sub' }, blurb),
+      daysOld(snapshotDate) > 30 ? el('p', { class: 'flash' }, `The registry data is ${daysOld(snapshotDate)} days old. The lists below are measured to ${asOf}, the newest Tradewater retirement it contains. Anything since then is not visible here.`) : null,
+      hint('How these lists work', `Lapsed and active are counted back from ${asOf}, not from today, because nobody can see what happened after the data ends. Only companies with a name on a Tradewater retirement appear: ${fmt(D.coverage.unnamed)} Tradewater credits have no company named, so those buyers cannot be listed. Marketplaces and traders (intermediaries) are left out because they are not the end customer. Status and notes are shared with everyone who signs in.`),
+      el('div', { class: 'toolbar' }, seg(SEGMENTS.map(([id, label]) => [id, `${label} (${counts[id]})`]), seg0, v => { ui.seg = v; refresh(); })));
+
+    const host = el('div');
+    const controls = el('div', { class: 'toolbar' },
+      search(ui.oq, 'Filter by company name', v => { ui.oq = v; draw(); }),
+      seg0 === 'new' ? null : el('label', { class: 'inlinelabel' }, seg0 === 'lapsed' ? 'Lapsed after' : 'Active within',
+        window.TWKit.select([[6, '6 months'], [12, '12 months'], [18, '18 months'], [24, '24 months']].map(([v, l]) => [String(v), l]), String(ui.months), v => { ui.months = +v; refresh(); }, { 'aria-label': 'Months without a retirement' })),
+      el('label', { class: 'inlinelabel' }, 'Status',
+        window.TWKit.select([['all', 'All'], ...STATUSES], ui.status, v => { ui.status = v; draw(); }, { 'aria-label': 'Filter by status' })));
+    root.append(controls, host);
+
+    function draw() {
+      const q = ui.oq.trim().toLowerCase();
+      const list = O.pick(rows, asOf, seg0, ui.months).filter(r => (!q || r.c.name.toLowerCase().includes(q)) && (ui.status === 'all' || outreachOf(r.c.key).status === ui.status));
+      host.replaceChildren();
+      if (!list.length) { host.append(el('p', { class: 'empty' }, q || ui.status !== 'all' ? 'Nothing matches those filters.' : 'No companies in this list.')); return; }
+      host.append(table([['', 'starcell'], ['Company'], ['Why', 'hide-sm'], ['Last retired', 'hide-sm'], ['Credits', 'num hide-sm'], ['Status'], ['Note', 'hide-sm']],
+        list.map(r => el('tr', {},
+          el('td', { class: 'starcell' }, star(r.c.name, r.c.key)),
+          el('td', { class: 'name' }, companyLink(r.c), tag(r.c)),
+          el('td', { class: 'hide-sm why' }, O.why(r)),
+          el('td', { class: 'date hide-sm' }, r.last),
+          el('td', { class: 'num hide-sm' }, fmt(r.credits)),
+          el('td', { 'data-csv': outreachOf(r.c.key).status }, statusSelect(r.c)),
+          el('td', { class: 'hide-sm', 'data-csv': outreachOf(r.c.key).note }, noteInput(r.c)))), 'outreach-' + seg0));
+    }
+    draw();
+
+    const wlNew = newCount();
+    root.append(el('p', { class: 'actionline muted' }, `${wl.items.length} on the shared watchlist${wlNew ? `, ${wlNew} new retirements since your last visit` : ''}. `, link('#/watchlist', 'Open watchlist →')),
+      newsWidget());
+    return root;
+  }
+
+  // Status and note for one company, shown on its page
+  function outreachPanel(c) {
+    const o = team.outreach[c.key];
+    const meta = el('span', { class: 'muted' }, o ? `Last changed by ${o.by || 'someone'} on ${o.at}.` : 'Nobody has logged outreach to this company yet.');
+    return el('section', { class: 'outreach' }, el('h2', {}, 'Outreach'),
+      el('div', { class: 'toolbar' }, el('label', { class: 'inlinelabel' }, 'Status', statusSelect(c, () => { const n = team.outreach[c.key]; meta.textContent = n ? `Last changed by ${n.by} on ${n.at}.` : 'Nobody has logged outreach to this company yet.'; })), meta),
+      el('label', { class: 'field' }, el('span', {}, 'Note (shared with the team)'), window.TWKit.textarea(outreachOf(c.key).note, v => { setOutreach(c, { note: v.trim() }); meta.textContent = `Last changed by ${session.name} on ${team.outreach[c.key] ? team.outreach[c.key].at : 'today'}.`; }, { maxlength: 1000, rows: 3, placeholder: 'Who you spoke to, what they said, when to follow up' })));
+  }
+
+  // ---------- Sign-in ----------
+  function loginView() {
+    document.title = 'Sign in | Tradewater Credit Tracker';
+    const name = el('input', { type: 'text', value: session.name, placeholder: 'Your first name', 'aria-label': 'Your name', autocomplete: 'given-name', maxlength: 60 });
+    const code = el('input', { type: 'password', placeholder: 'Access code', 'aria-label': 'Access code', autocomplete: 'current-password' });
+    const msg = el('p', { class: 'flash', hidden: !ui.login }, ui.login);
+    const go = async () => {
+      if (!name.value.trim() || !code.value.trim()) { msg.hidden = false; msg.textContent = 'Enter your name and the access code.'; return; }
+      msg.hidden = false; msg.textContent = 'Signing in…';
+      const err = await signIn(name.value, code.value);
+      if (err) { msg.hidden = false; msg.textContent = err; }
+    };
+    [name, code].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') go(); }));
+    return el('div', { class: 'login' }, el('h1', {}, 'Sign in'),
+      el('p', { class: 'sub' }, 'Enter your name and the team access code. Your name is shown next to the notes you save.'),
+      el('label', { class: 'field' }, el('span', {}, 'Name'), name),
+      el('label', { class: 'field' }, el('span', {}, 'Access code'), code),
+      el('div', { class: 'toolbar' }, btn('Sign in', go, 'primary')), msg);
+  }
+  // Returns an error message, or '' when signed in.
+  async function signIn(name, code) {
+    session.name = name.trim().slice(0, 60); session.code = code.trim(); session.ok = false;
+    const r = await post({ action: 'load' });
+    if (!r.ok) { session.code = ''; if (r.status === 401) store.del(CODE_KEY); return r.status === 401 ? 'Wrong access code.' : (r.data.error || 'Could not sign in.'); }
+    session.ok = true; team = r.data.state; ui.login = '';
+    store.set(CODE_KEY, session.code); store.set(NAME_KEY, session.name);
+    Object.keys(team.watch).forEach(k => { if (!seen[k]) seen[k] = seenMap(companyByKey(k)); });
+    saveSeen(); newCache.clear(); acknowledged = false;
+    route();
+    return '';
+  }
+  function signOut(message) {
+    session.ok = false; session.code = ''; store.del(CODE_KEY);
+    team = { watch: {}, outreach: {} }; ui.login = message || ''; newCache.clear();
+    route();
+  }
+
   // ---------- router ----------
   const PAGES = {
-    '': ['search', searchView], company: ['search', companyView], developer: ['search', developerView],
-    customers: ['customers', customersView], watchlist: ['watchlist', watchlistView], news: ['news', newsView], ai: ['ai', aiView], data: ['data', dataView],
+    '': ['outreach', outreachView], companies: ['companies', searchView], company: ['companies', companyView], developer: ['companies', developerView],
+    customers: ['companies', customersView], watchlist: ['watchlist', watchlistView], market: ['market', newsView], news: ['market', newsView], ai: ['ai', aiView], data: ['data', dataView],
   };
   function route(keepScroll) {
     const parts = (location.hash || '#/').replace(/^#\/?/, '').split('/');
     let arg = parts.slice(1).join('/');
     try { arg = decodeURIComponent(arg); } catch (e) { /* keep the raw text */ }
-    const [tab, fn] = PAGES[parts[0]] || PAGES[''];
+    const [tab, fn] = session.ok ? (PAGES[parts[0]] || PAGES['']) : ['', loginView];
     let node;
     try { node = fn(arg); } catch (err) {
       console.error(err);
-      node = el('div', {}, el('h1', {}, 'Something went wrong'), el('p', { class: 'empty' }, 'This page could not be drawn. Go to Search and try again.'));
+      node = el('div', {}, el('h1', {}, 'Something went wrong'), el('p', { class: 'empty' }, 'This page could not be drawn. Go to Outreach and try again.'));
     }
     document.querySelectorAll('header [data-s]').forEach(a => {
       if (a.getAttribute('data-s') === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
-    const n = newCount();
+    const n = session.ok ? newCount() : 0;
+    document.getElementById('nav').hidden = !session.ok;
     document.querySelector('header [data-s="watchlist"]').textContent = n ? `Watchlist (${n} new)` : 'Watchlist';
     document.getElementById('source').textContent = `Data: ${D.source}, snapshot of ${snapshotDate}`;
-    document.getElementById('foot').textContent = 'Public registry records, provided as is. A "retirement" is a credit used by a buyer, not a sale by Tradewater. Your watchlist is saved in this browser only.';
+    const who = document.getElementById('who');
+    who.replaceChildren(...(session.ok ? [document.createTextNode(`Signed in as ${session.name} · `), el('button', { type: 'button', class: 'linkbtn', onclick: () => signOut('') }, 'Sign out')] : []));
+    document.getElementById('foot').textContent = 'Public registry records, provided as is. A "retirement" is a credit used by a buyer, not a sale by Tradewater. The watchlist and outreach notes are shared with everyone who has the access code.';
     const y = window.scrollY;
     view.replaceChildren(node);
     window.scrollTo(0, keepScroll === true ? y : 0);
   }
   window.TWKit.refresh = () => route(true);
   window.addEventListener('hashchange', () => route());
-  route();
+  if (session.code && session.name) {
+    view.replaceChildren(el('p', { class: 'empty' }, 'Signing in…'));
+    signIn(session.name, session.code).then(err => { if (err) { ui.login = err; route(); } });
+  } else route();
 })();

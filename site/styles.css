@@ -127,3 +127,25 @@ td.row-actions { white-space: nowrap; text-align: right; }
 .asked { font-weight: 600; margin: 12px 0 8px; }
 .answertext { white-space: pre-wrap; line-height: 1.6; }
 textarea:disabled { opacity: 0.6; }
+
+/* sign-in and outreach */
+nav[hidden], .flash[hidden] { display: none; }
+.src, .who { font-size: 13px; color: var(--muted); }
+.who { float: right; }
+.linkbtn { font: inherit; font-size: 13px; color: var(--muted); background: none; border: 0; padding: 0; text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; cursor: pointer; }
+.linkbtn:hover { color: var(--accent); }
+.login { max-width: 420px; }
+.login input, select, input.noteinput { font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid #9d9585; border-radius: 8px; background: var(--paper); color: var(--text); }
+.login input { width: 100%; }
+select.status { padding: 6px 8px; font-size: 15px; max-width: 170px; }
+input.noteinput { width: 100%; min-width: 160px; padding: 6px 10px; font-size: 15px; }
+td.why { font-size: 14px; color: var(--muted); min-width: 150px; }
+.outreach .field { margin-top: 4px; }
+.outreach h2 { margin-top: 28px; }
+@media (max-width: 720px) {
+  select.status { width: 92px; max-width: 92px; font-size: 13px; padding: 6px 2px; }
+  td.name { min-width: 0; }
+  td.num { padding-left: 2px; padding-right: 6px; }
+  td.starcell, th.starcell { width: 36px; }
+  .star { padding: 6px 4px; }
+}
